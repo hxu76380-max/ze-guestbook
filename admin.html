@@ -1,0 +1,31 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>留言板管理</title>
+<style>body{font-family:system-ui,sans-serif;background:#fff;color:#111;margin:0;padding:20px}button{min-height:52px;padding:0 20px;border-radius:14px;border:0;background:#111;color:#fff;font-size:16px;font-weight:700}.card{border:1px solid #e5e5e5;border-radius:16px;padding:14px;margin:12px 0}.del{background:#d92d20;min-height:44px}img{max-width:100%;border-radius:12px}.muted{color:#666;font-size:13px}</style></head>
+<body><h1>留言板管理</h1><p id="who" class="muted">未登录</p>
+<button id="login">用 Google 登录</button> <button id="logout" style="display:none;background:#666">退出</button>
+<div id="list"></div>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,GoogleAuthProvider,signInWithPopup,signOut,onAuthStateChanged} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,collection,query,orderBy,limit,onSnapshot,doc,deleteDoc} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+const app=initializeApp({apiKey:"AIzaSyALbuxWyzBf8YaUKjauoYcxbmjoKL167Q8",authDomain:"ze-guestbook.firebaseapp.com",projectId:"ze-guestbook",storageBucket:"ze-guestbook.firebasestorage.app",messagingSenderId:"647124283567",appId:"1:647124283567:web:64bdac688f0ede2296e45a"});
+const auth=getAuth(app),db=getFirestore(app);
+const $=id=>document.getElementById(id);
+$("login").onclick=()=>signInWithPopup(auth,new GoogleAuthProvider()).catch(e=>alert(e.message));
+$("logout").onclick=()=>signOut(auth);
+let unsub=null;
+onAuthStateChanged(auth,user=>{
+  $("who").textContent=user?("已登录："+user.email):"未登录";
+  $("login").style.display=user?"none":"";$("logout").style.display=user?"":"none";
+  if(unsub)unsub();$("list").innerHTML="";
+  if(!user)return;
+  unsub=onSnapshot(query(collection(db,"messages"),orderBy("createdAt","desc"),limit(100)),snap=>{
+    $("list").innerHTML="<p class=muted>共 "+snap.size+" 条</p>";
+    snap.forEach(d=>{const m=d.data();const div=document.createElement("div");div.className="card";
+      const t=m.createdAt&&m.createdAt.toDate?m.createdAt.toDate().toLocaleString():"";
+      div.innerHTML="<b></b> <span class=muted></span><p></p>"+(m.imageData?'<img src="'+m.imageData+'">':"")+'<p><button class="del">删除这条</button></p>';
+      div.querySelector("b").textContent=m.name||"";div.querySelector(".muted").textContent=t;div.querySelector("p").textContent=m.text||"";
+      div.querySelector(".del").onclick=async()=>{if(confirm("删掉这条留言？")){try{await deleteDoc(doc(db,"messages",d.id))}catch(e){alert("删除失败："+e.message)}}};
+      $("list").appendChild(div);});
+  },e=>{$("list").textContent="读取失败："+e.message});
+});
+</script></body></html>
