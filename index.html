@@ -353,6 +353,8 @@
         var PAGE_SIZE = 50;
         var COOLDOWN_MS = 30 * 1000;
         var IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+        var IMAGE_MAX_EDGE = 1024;
+        var IMAGE_DATA_MAX = 700 * 1024; // 压缩后的 base64 data URL 上限（规则允许 900000）
         var IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif" };
         var COOLDOWN_KEY = "ze-guestbook-last-post-at";
         var VISITOR_NAME_KEY = "ze-guestbook-visitor-name";
@@ -496,27 +498,55 @@
           preview.classList.add("show");
         });
 
-        /* 上传到 Firebase Storage。存储没开通 / 规则不允许时如实报错，不假装成功。 */
-        function uploadImage(file) {
-          var ext = IMAGE_TYPES[file.type] || "jpg";
-          var path = "messages/" + Date.now() + "-" + Math.random().toString(36).slice(2, 10) + "." + ext;
-          return fetch(STORAGE_OBJECTS + "?uploadType=media&name=" + encodeURIComponent(path), {
-            method: "POST",
-            headers: { "Content-Type": file.type },
-            body: file
-          }).then(function (res) {
-            if (res.status === 404) {
-              throw new Error("图片存储还没开通（Firebase Storage 桶不存在），图片没传上去。移除图片可以先发文字。");
-            }
-            if (res.status === 401 || res.status === 403) {
-              throw new Error("图片存储规则不允许上传，图片没传上去。移除图片可以先发文字。");
-            }
-            if (!res.ok) throw new Error("图片上传失败（HTTP " + res.status + "），留言还没发。");
-            return res.json();
-          }).then(function (data) {
-            var token = data && data.downloadTokens;
-            if (!token) throw new Error("图片上传没拿到链接，留言还没发。");
-            return STORAGE_OBJECTS + "/" + encodeURIComponent(path) + "?alt=media&token=" + encodeURIComponent(token);
+        /* 免费方案：不用 Firebase Storage（需绑卡）。canvas 压缩后把 base64 直接存进留言文档。
+           最长边 ≤1024，JPEG 质量逐步递减到 data URL ≤700KB；还压不下就继续缩尺寸。 */
+        function compressImage(file) {
+          return new Promise(function (resolve, reject) {
+            var url = URL.createObjectURL(file);
+            var img = new Image();
+            img.onload = function () {
+              URL.revokeObjectURL(url);
+              try {
+                var w = img.naturalWidth, h = img.naturalHeight;
+                if (!w || !h) { reject(new Error("这张图片读不出来，换一张试试。")); return; }
+                var scale = Math.min(1, IMAGE_MAX_EDGE / Math.max(w, h));
+                var dataUrl = "";
+                for (var round = 0; round < 6; round++) {
+                  var cw = Math.max(1, Math.round(w * scale));
+                  var ch = Math.max(1, Math.round(h * scale));
+                  var canvas = document.createElement("canvas");
+                  canvas.width = cw;
+                  canvas.height = ch;
+                  var ctx = canvas.getContext("2d");
+                  ctx.fillStyle = "#ffffff"; // 透明 PNG/GIF 垫白底，免得转 JPEG 变黑
+                  ctx.fillRect(0, 0, cw, ch);
+                  ctx.drawImage(img, 0, 0, cw, ch);
+                  var qualities = [0.85, 0.75, 0.65, 0.55, 0.45, 0.35, 0.28];
+                  for (var i = 0; i < qualities.length; i++) {
+                    dataUrl = canvas.toDataURL("image/jpeg", qualities[i]);
+                    if (dataUrl.length <= IMAGE_DATA_MAX) break;
+                  }
+                  if (dataUrl.length <= IMAGE_DATA_MAX) break;
+                  scale *= 0.75;
+                }
+                if (!dataUrl || dataUrl.indexOf("data:image/jpeg;base64,") !== 0) {
+                  reject(new Error("图片压缩失败，换一张试试。"));
+                  return;
+                }
+                if (dataUrl.length > IMAGE_DATA_MAX) {
+                  reject(new Error("这张图片压不到够小，换一张试试。"));
+                  return;
+                }
+                resolve(dataUrl);
+              } catch (e) {
+                reject(new Error("图片压缩失败，换一张试试。"));
+              }
+            };
+            img.onerror = function () {
+              URL.revokeObjectURL(url);
+              reject(new Error("这张图片读不出来，换一张试试。"));
+            };
+            img.src = url;
           });
         }
 
@@ -545,6 +575,10 @@
         }
         function safeImageUrl(url) {
           return typeof url === "string" && url.indexOf(STORAGE_OBJECTS + "/") === 0 ? url : "";
+        }
+        function safeImageData(data) {
+          return typeof data === "string" && data.length <= 900000 &&
+            /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(data) ? data : "";
         }
 
         function renderState(kind) {
@@ -580,10 +614,11 @@
             top.appendChild(who);
             item.appendChild(top);
             if (m.text) item.appendChild(el("p", "msg-text", m.text));
-            if (m.imageUrl) {
+            var imageSrc = m.imageData || m.imageUrl;
+            if (imageSrc) {
               var img = document.createElement("img");
               img.className = "msg-image";
-              img.src = m.imageUrl;
+              img.src = imageSrc;
               img.alt = m.name + " 上传的图片";
               img.loading = "lazy";
               item.appendChild(img);
@@ -615,9 +650,10 @@
                   name: (f.name && f.name.stringValue) || "无名",
                   text: (f.text && f.text.stringValue) || "",
                   imageUrl: safeImageUrl(f.imageUrl && f.imageUrl.stringValue),
+                  imageData: safeImageData(f.imageData && f.imageData.stringValue),
                   createdAt: f.createdAt && f.createdAt.timestampValue ? new Date(f.createdAt.timestampValue) : null
                 };
-              }).filter(function (m) { return m.text || m.imageUrl; });
+              }).filter(function (m) { return m.text || m.imageData || m.imageUrl; });
               loaded = true;
               renderMessages();
               return true;
@@ -657,7 +693,7 @@
           if (text.length > TEXT_MAX) { fail(textField, textError, "留言最多 " + TEXT_MAX + " 字。"); textInput.focus(); return; }
 
           var duplicate = !pickedFile && messages.some(function (m) {
-            return m.name.trim().toLowerCase() === name.toLowerCase() && m.text.trim() === text && !m.imageUrl;
+            return m.name.trim().toLowerCase() === name.toLowerCase() && m.text.trim() === text && !m.imageData && !m.imageUrl;
           });
           if (duplicate) { fail(textField, textError, "这条已经发过了。"); return; }
 
@@ -672,19 +708,19 @@
           sendBtn.disabled = true;
           var spinner = el("span", "spinner");
           sendBtn.insertBefore(spinner, sendBtn.firstChild);
-          sendLabel.textContent = pickedFile ? "上传图片中……" : "发送中……";
+          sendLabel.textContent = pickedFile ? "压缩图片中……" : "发送中……";
 
           var fileToSend = pickedFile;
-          var imageStep = fileToSend ? uploadImage(fileToSend) : Promise.resolve("");
+          var imageStep = fileToSend ? compressImage(fileToSend) : Promise.resolve("");
 
-          imageStep.then(function (imageUrl) {
+          imageStep.then(function (imageData) {
             sendLabel.textContent = "发送中……";
             var fields = {
               name: { stringValue: name },
               text: { stringValue: text },
               createdAt: { timestampValue: new Date().toISOString() }
             };
-            if (imageUrl) fields.imageUrl = { stringValue: imageUrl };
+            if (imageData) fields.imageData = { stringValue: imageData };
             return fetch(COLLECTION + "?key=" + encodeURIComponent(FIREBASE.apiKey), {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -693,8 +729,8 @@
               if (!res.ok) {
                 return res.json().catch(function () { return {}; }).then(function (data) {
                   var detail = (data && data.error && data.error.message) || ("HTTP " + res.status);
-                  if (imageUrl && (res.status === 400 || res.status === 403)) {
-                    throw new Error("图片传上去了，但留言规则还不收图片链接，留言没发出去（" + detail + "）。移除图片可以先发文字。");
+                  if (imageData && (res.status === 400 || res.status === 403)) {
+                    throw new Error("留言规则还不收图片，留言没发出去（" + detail + "）。移除图片可以先发文字。");
                   }
                   throw new Error("没发出去：" + detail);
                 });
