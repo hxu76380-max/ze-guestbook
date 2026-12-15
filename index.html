@@ -251,6 +251,7 @@
             <label class="sr-only" for="gateInput">你的称呼</label>
             <input id="gateInput" name="gateName" type="text" maxlength="20" autocomplete="nickname" placeholder="（填完称呼再进来）" required />
             <p class="field-error" id="gateError" role="alert"></p>
+            <input id="gateCode" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="邀请码" style="margin-top:10px;min-height:60px;text-align:center;font-size:17px;font-weight:700;width:100%;box-sizing:border-box" />
           </div>
           <button class="send" id="gateBtn" type="submit"><span>进入</span></button>
         </form>
@@ -795,6 +796,7 @@
           e.preventDefault();
           var name = gateInput.value.trim();
           var err = gateNameError(name);
+          if (!err && document.getElementById("gateCode").value.trim() !== "666666") err = "邀请码不对。";
           if (err) {
             fail(gateField, gateError, err);
             gateForm.classList.remove("shake");
@@ -805,6 +807,7 @@
             return;
           }
           gateField.classList.remove("invalid");
+          try{window.localStorage.setItem("ze-guestbook-invite-ok","1")}catch(e){}
           enterBoard(name);
         });
 
@@ -819,7 +822,7 @@
         });
 
         var remembered = savedVisitorName().trim();
-        if (remembered && !gateNameError(remembered)) {
+        if (remembered && !gateNameError(remembered) && (function(){try{return window.localStorage.getItem("ze-guestbook-invite-ok")==="1"}catch(e){return false}})()) {
           enterBoard(remembered);
         } else {
           if (remembered) { try { window.localStorage.removeItem(VISITOR_NAME_KEY); } catch (e) {} }
